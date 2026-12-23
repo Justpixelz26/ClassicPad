@@ -34,6 +34,8 @@ const tokenMatches = (req: VercelRequest, want: string | null): boolean => {
   const h = (s: string) => createHash('sha256').update(s).digest();
   return timingSafeEqual(h(got), h(want));
 };
+/** The database's own schedule proves itself with a one-time ticket (see migration 0003). */
+const ticketValid = async (req: VercelRequest, db: Db, path: string) => { const t = String(req.headers['x-cron-ticket'] ?? ''); return /^[0-9a-f]{64}$/.test(t) && db.ticketUse(t, path.replace(/^cron\//, '')).catch(() => false); };
 async function requireOpen(c: Ctx, what: 'launches' | 'trading') {
   const reasons = (await readiness(c.env, c.deps.db, c.deps.rpc))[what];
   if (reasons.length) throw new ApiError(503, what === 'launches' ? 'launches_closed' : 'trading_closed', what === 'launches' ? 'Launches are not open right now.' : 'Trading is not open right now.', { reasons });
@@ -173,7 +175,7 @@ export function createHandler(makeDeps: MakeDeps = liveDeps, getEnv: () => Env =
       if (route.bucket && !(await limit(hasDb ? deps.db : null, `${route.bucket.name}:${clientIp(req)}`, route.bucket))) { res.setHeader('Retry-After', '10'); throw new ApiError(429, 'rate_limited', 'Too many requests. Wait a few seconds and try again.'); }
       const admin = tokenMatches(req, env.adminToken);
       if (route.auth === 'admin' && !admin) throw new ApiError(401, 'unauthorized', 'Not allowed.');
-      if (route.auth === 'cron' && !tokenMatches(req, env.cronSecret)) throw new ApiError(401, 'unauthorized', 'Not allowed.');
+      if (route.auth === 'cron' && !tokenMatches(req, env.cronSecret) && !(hasDb && (await ticketValid(req, deps.db, path)))) throw new ApiError(401, 'unauthorized', 'Not allowed.');
       if (route.needs && !hasDb) throw new ApiError(503, 'not_configured', 'The database is not configured yet.');
       if (route.needs === 'chain' && !env.rpcUrl) throw new ApiError(503, 'not_configured', 'The Solana connection is not configured yet.');
       let body: any;

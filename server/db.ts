@@ -48,6 +48,7 @@ export class Db {
   burnTotals(): Promise<BurnTotals> { return this.call('cp_burn_stats', {}); }
   burnHistory(limit: number, offset: number): Promise<{ total: number; items: HistoryRow[] }> { return this.call('cp_burn_history', { p_limit: limit, p_offset: offset }); }
   burnCoins(mints: string[]): Promise<Record<string, { burnBps: number; verifiedAt: string; burned: string }>> { return mints.length ? this.call('cp_burn_coins', { p_mints: mints }) : Promise.resolve({}); }
+  ticketUse(ticket: string, job: string): Promise<boolean> { return this.call('cp_ticket_use', { p_ticket: ticket, p_job: job }); }
   audit(actor: string, action: string, detail: unknown): Promise<void> { return this.call('cp_audit', { p_actor: actor, p_action: action, p_detail: detail }); }
 }
 

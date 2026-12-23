@@ -8,6 +8,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite",
+    "demo": "tsx tests/demo.ts",
     "test": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "test:chain": "vitest run tests/e2e",
@@ -25,10 +28,18 @@
     "@types/bn.js": "^5.2.0",
     "@types/node": "^22.20.0",
     "@types/pg": "^8.11.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "@vercel/node": "^5.10.2",
+    "@vitejs/plugin-react": "^4.7.0",
     "pg": "^8.13.0",
+    "playwright-core": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "tsx": "^4.19.0",
     "typescript": "^5.9.3",
+    "vite": "^6.4.6",
+    "vite-plugin-node-polyfills": "^0.24.0",
     "vitest": "^3.2.0"
   },
   "overrides": {

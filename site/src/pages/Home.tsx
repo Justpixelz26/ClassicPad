@@ -1,0 +1,12 @@
+import { Story } from '../Story'; import { CoinTable, History } from '../parts'; import { Go, amt, api, num, useApi, usd } from '../lib';
+export function Home() {
+  const burns = useApi(() => api.burns(), 'burns', 60_000); const hist = useApi(() => api.burnHistory({ limit: 5 }), 'hist5', 60_000); const coins = useApi(() => api.tokens({ sort: 'newest', limit: 6 }), 'new6', 60_000); const pair = useApi(() => api.pair(), 'pair', 60_000); const b = burns.data; const p = pair.data;
+  return <><Story />
+    <section className="wrap band"><div className="band-head"><h2>The burn record</h2><Go to="/burns" className="link">See every burn</Go></div>
+      {b ? <><p className="big-line"><b>{num(b.burned.ui, 2)} SOLC</b> burned in {num(b.burnCount, 0)} {b.burnCount === 1 ? 'transaction' : 'transactions'}. <span>{amt(b.pending.solc)} waiting to be burned.</span></p>{hist.data && hist.data.items.length > 0 ? <History items={hist.data.items} /> : <p className="empty">The first burn will appear here after a ClassicPad coin starts trading.</p>}</> : <p className="empty">{burns.error ?? 'Reading the burn record'}</p>}</section>
+    <section className="wrap band"><div className="band-head"><h2>New coins</h2><Go to="/explore" className="link">Explore all coins</Go></div>
+      {coins.data ? coins.data.tokens.length ? <CoinTable tokens={coins.data.tokens} /> : <div className="empty first"><p>No coins yet. Yours could be the first.</p><Go to="/launch" className="btn dark">Launch a coin</Go></div> : <p className="empty">{coins.error ?? 'Loading coins'}</p>}</section>
+    <section className="wrap band two"><div><h2>What a launch costs</h2><p>About 0.02 SOL, which goes to Solana for creating the coin's accounts. ClassicPad adds no launch fee and no trading fee. You see the exact cost before you sign.</p><p>You can also make the first purchase in the same step, up to 5 SOL.</p><Go to="/launch" className="btn dark">Launch a coin</Go></div>
+      <div><h2>Why SOLC</h2><p>Solana Classic is a community token built around Solana's original Proof of History idea. ClassicPad coins trade against it, so every trade passes through SOLC.</p>{p && <dl className="facts"><div><dt>SOLC price</dt><dd>{usd(p.priceUsd)}</dd></div><div><dt>SOLC supply</dt><dd>{num(p.supply.ui)}</dd></div>{p.priceUsd != null && <div><dt>SOLC market cap</dt><dd>{usd(p.priceUsd * p.supply.ui)}</dd></div>}</dl>}<a className="link" href="https://solanaclassic.io" target="_blank" rel="noopener">Visit Solana Classic</a></div></section>
+  </>;
+}
