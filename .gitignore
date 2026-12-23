@@ -8,4 +8,4 @@ dist
 .surfpool
 test-results
 
-public/
+/public/
