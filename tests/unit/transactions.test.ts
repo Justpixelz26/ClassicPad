@@ -31,17 +31,17 @@ describe('addresses agree with the official SDK', () => {
 describe('launch transaction', () => {
   it('matches the SDK byte for byte and fits with the longest allowed name', async () => {
     expect(P.checkLaunchTransaction(await launch(), spec, TABLE)).toBeNull(); expect(P.checkLaunchTransaction(await launch(spec, same, { ...opt, microLamports: 0 }), spec, TABLE)).toBeNull();
-    const long = { ...spec, name: 'N'.repeat(32), ticker: 'T'.repeat(10) }; const tx = await launch(long); expect(P.checkLaunchTransaction(tx, long, TABLE)).toBeNull(); expect(tx.serialize().length).toBeLessThanOrEqual(P.MAX_TRANSACTION_BYTES);
+    const long = { ...spec, name: 'N'.repeat(32), ticker: 'T'.repeat(10) }; const tx = await launch(long); expect(P.checkLaunchTransaction(tx, long, TABLE)).toBeNull(); console.log('longest launch', tx.serialize().length, 'bytes'); expect(tx.serialize().length).toBeLessThanOrEqual(P.MAX_TRANSACTION_BYTES);
     const uni = { ...spec, name: 'Ünï ◎' }; expect(P.checkLaunchTransaction(await launch(uni), uni, TABLE)).toBeNull();
   });
   it('is paired with SOLC and nothing else', async () => { const [ix] = await launchInstructions(spec); expect(ix.keys[16].pubkey.toBase58()).toBe('9Dhqtqn6CbMobNBcEZVDD6MUNJjsxdx4RNrtKWAUSoLC'); expect(ix.keys).toHaveLength(24); });
   it('refuses any added, missing or repeated instruction', async () => { for (const e of [(x) => [steal, ...x], (x) => [...x, steal], (x) => [...x, ...x], () => []] as Edit[]) expect(P.checkLaunchTransaction(await launch(spec, e), spec, TABLE)).not.toBeNull(); });
-  it('refuses a swap of any single account in any of the three steps', async () => {
-    const base = await launchInstructions(spec); expect(base).toHaveLength(3);
-    for (let i = 0; i < 3; i++) for (let k = 0; k < base[i].keys.length; k++) expect(P.checkLaunchTransaction(await launch(spec, (x) => x.map((ix, j) => (j !== i ? ix : new TransactionInstruction({ ...ix, keys: ix.keys.map((m, q) => (q === k ? { ...m, isSigner: false, pubkey: new PublicKey(attacker) } : m)) })))), spec, TABLE), `${i}/${k}`).not.toBeNull();
+  it('refuses a swap of any single account in any step', async () => {
+    const base = await launchInstructions(spec); expect(base).toHaveLength(5);
+    for (let i = 0; i < 5; i++) for (let k = 0; k < base[i].keys.length; k++) expect(P.checkLaunchTransaction(await launch(spec, (x) => x.map((ix, j) => (j !== i ? ix : new TransactionInstruction({ ...ix, keys: ix.keys.map((m, q) => (q === k ? { ...m, isSigner: false, pubkey: new PublicKey(attacker) } : m)) })))), spec, TABLE), `${i}/${k}`).not.toBeNull();
   });
   it('locks exactly half of the creator fees to the burn wallet', async () => {
-    const [, , split] = await launchInstructions(spec); const d = split.data; expect(d.readUInt32LE(8)).toBe(2);
+    const split = (await launchInstructions(spec)).at(-1)!; const d = split.data; expect(d.readUInt32LE(8)).toBe(2);
     expect([new PublicKey(d.subarray(12, 44)).toBase58(), d.readUInt16LE(44), new PublicKey(d.subarray(46, 78)).toBase58(), d.readUInt16LE(78)]).toEqual([spec.wallet, 5000, spec.burnWallet, 5000]);
     expect(P.checkLaunchTransaction(await launch(), { ...spec, burnWallet: attacker }, TABLE)).toMatch(/fee split/); expect(P.checkLaunchTransaction(await launch(spec, (x) => x.slice(0, 1)), spec, TABLE)).toMatch(/missing/);
   });
@@ -49,7 +49,7 @@ describe('launch transaction', () => {
     expect(P.checkLaunchTransaction(await launch(), spec, key())).toMatch(/lookup table/); const tx = await launch(); tx.message.addressTableLookups[0].readonlyIndexes[0] = 200; expect(P.checkLaunchTransaction(tx, spec, TABLE)).toMatch(/entry/);
     expect(P.LAUNCH_TABLE.length).toBeLessThanOrEqual(30); expect(new Set(P.LAUNCH_TABLE).size).toBe(P.LAUNCH_TABLE.length); for (const x of [spec.wallet, spec.mint, spec.burnWallet]) expect(P.LAUNCH_TABLE).not.toContain(x);
   });
-  it('refuses a flip of any single data byte', async () => { const tx = await launch(); for (const ix of tx.message.compiledInstructions.slice(-3)) for (let b = 0; b < ix.data.length; b++) { ix.data[b] ^= 1; expect(P.checkLaunchTransaction(tx, spec, TABLE)).not.toBeNull(); ix.data[b] ^= 1; } expect(P.checkLaunchTransaction(tx, spec, TABLE)).toBeNull(); });
+  it('refuses a flip of any single data byte', async () => { const tx = await launch(); for (const ix of tx.message.compiledInstructions.slice(-5)) for (let b = 0; b < ix.data.length; b++) { ix.data[b] ^= 1; expect(P.checkLaunchTransaction(tx, spec, TABLE)).not.toBeNull(); ix.data[b] ^= 1; } expect(P.checkLaunchTransaction(tx, spec, TABLE)).toBeNull(); });
   it('refuses oversized fees and unknown budget instructions', async () => { for (const [e, o] of [[same, { ...opt, microLamports: 5_000_001 }], [same, { ...opt, units: 800_001 }], [(x) => [ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 9 }), ...x], opt], [(x) => [ComputeBudgetProgram.requestHeapFrame({ bytes: 32768 }), ...x], opt]] as [Edit, typeof opt][]) expect(P.checkLaunchTransaction(await launch(spec, e, o), spec, TABLE)).toMatch(/fee|limit|budget/i); });
   it('accepts only genuine signatures from both keys', async () => { const tx = await launch(); expect(signaturesValid(tx)).toBe(false); tx.sign([wallet]); expect(signaturesValid(tx)).toBe(false); tx.sign([mint]); expect(signaturesValid(tx)).toBe(true); tx.signatures[0] = new Uint8Array(64).fill(7); expect(signaturesValid(tx)).toBe(false); });
 });

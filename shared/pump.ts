@@ -80,6 +80,9 @@ export interface RawInstruction { program: string; accounts: string[]; data: Uin
 const borshString = (s: string) => { const b = utf8(s); const n = new Uint8Array(4); view(n).setUint32(0, b.length, true); return concat(n, b); };
 const u64 = (n: bigint) => { const b = new Uint8Array(8); view(b).setBigUint64(0, n, true); return b; };
 
+const createAta = (payer: string, owner: string, mint: string, program: string): RawInstruction =>
+  ({ program: ATA_PROGRAM_ID, accounts: [payer, ata(owner, mint, program), owner, mint, SYSTEM_PROGRAM_ID, program], data: Uint8Array.of(1) });
+
 // ---- the launch transaction ---------------------------------------------------------------------------
 export interface LaunchSpec { wallet: string; mint: string; name: string; ticker: string; metadataUri: string; /** receives the burn half of the creator fees */ burnWallet: string }
 
@@ -100,12 +103,16 @@ export function expectedCreate(s: LaunchSpec): RawInstruction {
   };
 }
 
-/** Steps two and three: open Pump's fee split for the coin and set it to 50% creator, 50% SOLC burn. */
+/**
+ * The rest of a launch: open Pump's fee split for the coin, create the two SOLC accounts Pump requires (the creator's own,
+ * where their half arrives, and the coin's fee vault), and set the split to 50% creator, 50% SOLC burn.
+ */
 export function expectedSplit(s: Pick<LaunchSpec, 'wallet' | 'mint' | 'burnWallet'>): RawInstruction[] {
   const T22 = TOKEN_2022_PROGRAM_ID; const config = sharingConfigAddress(s.mint); const curve = bondingCurveAddress(s.mint); const vault = curveFeeVault(config); const pool = poolFeeVault(config);
   const share = (who: string, bps: number) => { const b = new Uint8Array(2); view(b).setUint16(0, bps, true); return concat(key(who), b); };
   return [
     { program: PUMP_FEE_PROGRAM_ID, accounts: [FEE_EVENT_AUTHORITY, PUMP_FEE_PROGRAM_ID, s.wallet, PUMP_GLOBAL, s.mint, config, SYSTEM_PROGRAM_ID, curve, PUMP_PROGRAM_ID, PUMP_EVENT_AUTHORITY, PUMP_FEE_PROGRAM_ID, PUMP_AMM_PROGRAM_ID, AMM_EVENT_AUTHORITY], data: Uint8Array.from(DISC.createFeeSharingConfig) },
+    createAta(s.wallet, s.wallet, SOLC.mint, T22), createAta(s.wallet, vault, SOLC.mint, T22),
     { program: PUMP_FEE_PROGRAM_ID, accounts: [FEE_EVENT_AUTHORITY, PUMP_FEE_PROGRAM_ID, s.wallet, PUMP_GLOBAL, s.mint, config, curve, vault, ata(vault, SOLC.mint, T22), SYSTEM_PROGRAM_ID, PUMP_PROGRAM_ID, PUMP_EVENT_AUTHORITY, PUMP_AMM_PROGRAM_ID, AMM_EVENT_AUTHORITY, SOLC.mint, T22, ATA_PROGRAM_ID, pool, ata(pool, SOLC.mint, T22), s.wallet, ata(s.wallet, SOLC.mint, T22)],
       data: concat(DISC.updateFeeSharesV2, Uint8Array.of(2, 0, 0, 0), share(s.wallet, CREATOR_SHARE_BPS), share(s.burnWallet, BURN_SHARE_BPS)) },
   ];
@@ -170,15 +177,13 @@ export function checkLaunchTransaction(tx: VersionedTransaction, s: LaunchSpec, 
   if (tx.message.header.numRequiredSignatures !== 2) return 'Unexpected number of signers.';
   if (o.keys[0] !== s.wallet) return 'The fee payer is not the launching wallet.';
   if (o.keys[1] !== s.mint) return 'The second signer is not the new coin address.';
-  return compare(o.rest, expectedLaunch(s), ['coin creation', 'fee split setup', 'fee split']);
+  return compare(o.rest, expectedLaunch(s), ['coin creation', 'fee split setup', 'creator SOLC account', 'fee vault account', 'fee split']);
 }
 
 // ---- trades ---------------------------------------------------------------------------------------------
 /** Everything that defines a trade. `amountIn` is spent exactly; the trade fails rather than return less than `minOut`. */
 export interface TradeSpec { wallet: string; mint: string; side: Side; currency: Currency; venue: Venue; amountIn: bigint; minOut: bigint }
 
-const createAta = (payer: string, owner: string, mint: string, program: string): RawInstruction =>
-  ({ program: ATA_PROGRAM_ID, accounts: [payer, ata(owner, mint, program), owner, mint, SYSTEM_PROGRAM_ID, program], data: Uint8Array.of(1) });
 
 /**
  * One Pump `multi_hop_swap` plus the account housekeeping around it. The same instruction covers every case:

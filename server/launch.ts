@@ -9,9 +9,10 @@
 // "verified" is only ever written after re-reading finalized chain state.
 import { createHash, randomBytes } from 'node:crypto';
 import { PublicKey, VersionedTransaction, type TransactionInstruction } from '@solana/web3.js';
+import { createAssociatedTokenAccountIdempotentInstruction } from '@solana/spl-token';
 import { base58Encode } from '../shared/encoding.js';
 import { isWallet, sanitizeToken } from '../shared/input.js';
-import { BURN_SHARE_BPS, CREATOR_SHARE_BPS, LAUNCH_TABLE, MAX_LAUNCH_COST_LAMPORTS, MAX_TRANSACTION_BYTES, PUMP_FEE_PROGRAM_ID, SOLC, TOKEN_2022_PROGRAM_ID, ata, bondingCurveAddress, checkLaunchTransaction, decodeBondingCurve, decodeSharingConfig, sharingConfigAddress, splitProblem, tokenAmount, type LaunchSpec } from '../shared/pump.js';
+import { BURN_SHARE_BPS, CREATOR_SHARE_BPS, LAUNCH_TABLE, MAX_LAUNCH_COST_LAMPORTS, MAX_TRANSACTION_BYTES, PUMP_FEE_PROGRAM_ID, SOLC, TOKEN_2022_PROGRAM_ID, ata, bondingCurveAddress, checkLaunchTransaction, curveFeeVault, decodeBondingCurve, decodeSharingConfig, sharingConfigAddress, splitProblem, tokenAmount, type LaunchSpec } from '../shared/pump.js';
 import type { BuildRequest, BuildResponse, FeeLine, LaunchKind, LaunchProgress, NextAction, PrepareRequest, PrepareResponse } from '../shared/api-types.js';
 import { burnWallet, type BurnWallet } from './burnwallet.js';
 import { newCoinState, snapshot, solcPriceSol } from './chain.js';
@@ -52,6 +53,7 @@ export async function launchInstructions(s: LaunchSpec): Promise<TransactionInst
     // Always sent. If Pump later adds SOLC to its own pair list, the program simply ignores these accounts.
     pumpQuote: { pool: { pool: new PublicKey(SOLC.pool), baseVault: new PublicKey(SOLC.baseVault), quoteVault: new PublicKey(SOLC.quoteVault) }, chain: [] },
   }), await sdk().PUMP_SDK.createFeeSharingConfig({ creator, mint, pool: null }),
+  ...[creator, new PublicKey(curveFeeVault(sharingConfigAddress(s.mint)))].map((owner) => createAssociatedTokenAccountIdempotentInstruction(creator, new PublicKey(ata(owner.toBase58(), SOLC.mint, TOKEN_2022_PROGRAM_ID)), owner, new PublicKey(SOLC.mint), T22)),
   await sdk().PUMP_SDK.updateFeeSharesV2({ authority: creator, mint, quoteMint: new PublicKey(SOLC.mint), quoteTokenProgram: T22, currentShareholders: [creator], newShareholders: half, bondingCurveComplete: false })];
 }
 export const pumpUrl = (mint: string) => `https://pump.fun/coin/${mint}`;
