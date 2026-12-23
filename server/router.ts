@@ -2,16 +2,21 @@
 import { timingSafeEqual, createHash } from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { isPubkey } from '../shared/input.js';
-import type { TokenFilter, TokenSort } from '../shared/api-types.js';
+import type { BurnStats, TokenFilter, TokenSort } from '../shared/api-types.js';
+import { registerCoin, runBurn, setupOnChain } from './burn.js';
+import { createBurnWallet } from './burnwallet.js';
 import { Db, supabaseCall } from './db.js';
 import { readEnv, type Env } from './env.js';
 import { ApiError } from './errors.js';
 import { advance, build, findLaunch, prepare, progressOf, recover, submit, type Deps } from './launch.js';
-import { pairView, refreshMarkets, refreshStalest } from './market.js';
+import { snapshot } from './chain.js';
+import { SOLC_DECIMALS } from '../shared/pair.js';
+import { tokenAmountOf } from './format.js';
+import { fetchJson, pairView, refreshMarkets, refreshStalest, solcUsd } from './market.js';
 import { readiness, statusBody } from './readiness.js';
 import { JsonRpc, RpcFailure } from './rpc.js';
 import { buildTrade, getQuote, sendTrade, tradeStatus } from './trade.js';
-import { tokenView } from './views.js';
+import { burnEntry, solAmount, solcAmount, tokenView } from './views.js';
 
 interface Bucket { name: string; capacity: number; refill: number }
 const B = {
@@ -57,27 +62,52 @@ export const ROUTES: Route[] = [
     await refreshStalest(c.deps).catch((e) => console.error('[market]', (e as Error).message));
     const r = await c.deps.db.tokens({ search: c.query.search?.slice(0, 64), sort, filter, limit, offset });
     await refreshMarkets(c.deps, r.tokens).catch((e) => console.error('[market]', (e as Error).message));
-    return { body: { tokens: r.tokens.map(tokenView), total: r.total, limit, offset, updatedAt: new Date().toISOString() }, cache: 'public, s-maxage=10, stale-while-revalidate=30' };
+    const burns = await c.deps.db.burnCoins(r.tokens.map((t) => t.mint!));
+    return { body: { tokens: r.tokens.map((t) => tokenView(t, burns[t.mint!])), total: r.total, limit, offset, updatedAt: new Date().toISOString() }, cache: 'public, s-maxage=10, stale-while-revalidate=30' };
   } },
   { method: 'GET', path: /^tokens\/([1-9A-HJ-NP-Za-km-z]{32,44})$/, bucket: B.read, needs: 'chain', async run(c) {
     if (!isPubkey(c.param)) throw new ApiError(400, 'bad_request', 'Invalid coin address.');
     const r = await c.deps.db.tokens({ mint: c.param, sort: 'newest', limit: 1, offset: 0 });
     if (!r.tokens[0]) throw new ApiError(404, 'not_found', 'That coin was not launched on ClassicPad.');
     await refreshMarkets(c.deps, r.tokens).catch((e) => console.error('[market]', (e as Error).message));
-    return { body: tokenView(r.tokens[0]), cache: 'public, s-maxage=5, stale-while-revalidate=15' };
+    return { body: tokenView(r.tokens[0], (await c.deps.db.burnCoins([c.param]))[c.param]), cache: 'public, s-maxage=5, stale-while-revalidate=15' };
   } },
   { method: 'GET', path: /^asset\/([A-Za-z0-9_-]{16,40}\.(?:png|json))$/, bucket: null, needs: 'db', async run(c) {
     const a = await c.deps.db.assetGet(c.param);
     if (!a) throw new ApiError(404, 'not_found', 'Not found.');
     return { body: null, raw: { type: a.type, data: Buffer.from(a.b64, 'base64') }, cache: 'public, max-age=31536000, s-maxage=31536000, immutable' };
   } },
+  // ---- burns
+  { method: 'GET', path: /^burns$/, bucket: B.read, needs: 'db', async run(c) {
+    const [t, wallet, last] = await Promise.all([c.deps.db.burnTotals(), c.deps.db.burnWallet(), c.deps.db.kvGet<{ startedAt?: string }>('last_burn_run')]);
+    const chain = c.env.rpcUrl ? await snapshot(c.deps.rpc).catch(() => null) : null; const usd = await solcUsd(c.deps, fetchJson);
+    const plus = (a: string, b: string) => (BigInt(a) + BigInt(b)).toString();
+    const body: BurnStats = {
+      wallet: wallet?.address ?? null, engineOn: c.env.burn.enabled, lastRunAt: last?.startedAt ?? null, lastBurnAt: t.lastBurnAt, fees: { solc: solcAmount(t.feesSolc), sol: solAmount(t.feesSol) }, bought: solcAmount(t.bought), burnedDirect: solcAmount(t.burnedDirect), burned: solcAmount(t.burned),
+      burnCount: t.burnCount, participants: t.participants, volume24hUsd: t.volume24hUsd, pending: { solc: solcAmount(plus(t.waitingSolc, t.atPumpSolc)), sol: solAmount(plus(t.waitingSol, t.atPumpSol)) },
+      supply: chain ? tokenAmountOf(chain.solc.mint.supply, SOLC_DECIMALS, 'SOLC') : null, priceUsd: usd, updatedAt: new Date().toISOString(),
+    };
+    return { body, cache: 'public, s-maxage=20, stale-while-revalidate=60' };
+  } },
+  { method: 'GET', path: /^burns\/history$/, bucket: B.read, needs: 'db', async run(c) {
+    const limit = clamp(c.query.limit, 25, 1, 100); const offset = clamp(c.query.offset, 0, 0, 100_000); const r = await c.deps.db.burnHistory(limit, offset);
+    return { body: { items: r.items.map(burnEntry), total: r.total, limit, offset }, cache: 'public, s-maxage=20, stale-while-revalidate=60' };
+  } },
   // ---- administration
+  { method: 'POST', path: /^admin\/burn\/wallet$/, bucket: B.admin, auth: 'admin', needs: 'db', async run(c) { const w = await createBurnWallet(c.deps.db, c.env); await c.deps.db.audit('admin', 'burn:wallet', { address: w.address }); return { body: w }; } },
+  { method: 'POST', path: /^admin\/burn\/setup$/, bucket: B.admin, auth: 'admin', needs: 'chain', async run(c) { const r = await setupOnChain(c.deps); await c.deps.db.audit('admin', 'burn:setup', r); return { body: r }; } },
+  { method: 'POST', path: /^admin\/burn\/coin$/, bucket: B.admin, auth: 'admin', needs: 'chain', async run(c) {
+    if (!isPubkey(c.body.mint) || typeof c.body.name !== 'string' || !/^[A-Z0-9]{2,10}$/.test(c.body.ticker ?? '')) throw new ApiError(400, 'bad_request', 'Send mint, name and ticker.');
+    try { const r = await registerCoin(c.deps, c.body.mint, c.body.name.slice(0, 32), c.body.ticker); await c.deps.db.audit('admin', 'burn:coin', r); return { body: r }; } catch (e) { if (e instanceof RpcFailure) throw e; throw new ApiError(409, 'conflict', (e as Error).message); }
+  } },
+  { method: 'POST', path: /^admin\/burn\/pause$/, bucket: B.admin, auth: 'admin', needs: 'db', async run(c) { if (typeof c.body.paused !== 'boolean') throw new ApiError(400, 'bad_request', 'Send { "paused": true } or { "paused": false }.'); await c.deps.db.kvSet('burn_paused', c.body.paused); await c.deps.db.audit('admin', 'burn:pause', { paused: c.body.paused }); return { body: { paused: c.body.paused } }; } },
+  { method: 'GET', path: /^cron\/burn$/, bucket: null, auth: 'cron', needs: 'chain', run: async (c) => ({ body: await runBurn(c.deps) }) },
   { method: 'POST', path: /^admin\/pause$/, bucket: B.admin, auth: 'admin', needs: 'db', async run(c) {
     if (typeof c.body.paused !== 'boolean') throw new ApiError(400, 'bad_request', 'Send { "paused": true } or { "paused": false }.');
     await c.deps.db.kvSet('launch_paused', c.body.paused); await c.deps.db.audit('admin', 'launch:pause', { paused: c.body.paused });
     return { body: { paused: c.body.paused } };
   } },
-  { method: 'GET', path: /^admin\/health$/, bucket: B.admin, auth: 'admin', needs: 'chain', async run(c) { return { body: { ...(await readiness(c.env, c.deps.db, c.deps.rpc)), lastCron: await c.deps.db.kvGet('last_cron') } }; } },
+  { method: 'GET', path: /^admin\/health$/, bucket: B.admin, auth: 'admin', needs: 'chain', async run(c) { return { body: { ...(await readiness(c.env, c.deps.db, c.deps.rpc)), lastCron: await c.deps.db.kvGet('last_cron'), lastBurnRun: await c.deps.db.kvGet('last_burn_run'), burnPaused: await c.deps.db.kvGet('burn_paused') } }; } },
   { method: 'GET', path: /^cron\/run$/, bucket: null, auth: 'cron', needs: 'chain', run: async (c) => ({ body: await runCron(c.deps) }) },
 ];
 

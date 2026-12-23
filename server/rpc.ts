@@ -4,9 +4,10 @@ export type Commitment = 'confirmed' | 'finalized';
 export interface Account { data: Uint8Array; owner: string; lamports: number; executable: boolean }
 export const RENT_EXEMPT_WALLET = 890_880;
 export interface InnerIx { programIdIndex: number; accounts: number[]; data: string /* base58 */ }
+export interface TokenBalance { accountIndex: number; mint: string; uiTokenAmount: { amount: string } }
 export interface ChainTx {
   slot: number; blockTime: number | null; transaction: [string, string];
-  meta: { err: unknown; fee: number; preBalances: number[]; postBalances: number[]; innerInstructions?: { index: number; instructions: InnerIx[] }[] | null; loadedAddresses?: { writable: string[]; readonly: string[] } } | null;
+  meta: { err: unknown; fee: number; preBalances: number[]; postBalances: number[]; preTokenBalances?: TokenBalance[] | null; postTokenBalances?: TokenBalance[] | null; innerInstructions?: { index: number; instructions: InnerIx[] }[] | null; loadedAddresses?: { writable: string[]; readonly: string[] } } | null;
 }
 export interface SigStatus { err: unknown; confirmationStatus: 'processed' | 'confirmed' | 'finalized' | null }
 export interface SigInfo { signature: string; slot: number; err: unknown; blockTime: number | null }
@@ -20,6 +21,7 @@ export interface Rpc {
   getSignatureStatus(sig: string): Promise<SigStatus | null>;
   getSignatures(addr: string, o: { before?: string; until?: string; limit: number }): Promise<SigInfo[]>;
   getGenesisHash(): Promise<string>;
+  getSlot(): Promise<number>;
   simulate(txB64: string, watch: string[]): Promise<SimResult>;
   send(txB64: string): Promise<string>;
 }
@@ -54,6 +56,7 @@ export class JsonRpc implements Rpc {
   getBlockHeight(commitment: Commitment) { return this.call<number>('getBlockHeight', [{ commitment }]); }
   async getSignatureStatus(sig: string) { return (await this.call<{ value: (SigStatus | null)[] }>('getSignatureStatuses', [[sig], { searchTransactionHistory: true }])).value[0]; }
   getSignatures(addr: string, o: { before?: string; until?: string; limit: number }) { return this.call<SigInfo[]>('getSignaturesForAddress', [addr, { ...o, commitment: 'finalized' }]); }
+  getSlot() { return this.call<number>('getSlot', [{ commitment: 'finalized' }]); }
   getGenesisHash() { return this.call<string>('getGenesisHash', []); }
   async simulate(tx: string, watch: string[]) {
     const { value: v } = await this.call<{ value: { err: unknown; logs: string[] | null; unitsConsumed?: number; accounts?: ({ lamports: number } | null)[] | null } }>('simulateTransaction', [tx, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed', accounts: { encoding: 'base64', addresses: watch } }]);

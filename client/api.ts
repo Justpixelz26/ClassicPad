@@ -1,5 +1,5 @@
 // Typed, framework-free client for every public endpoint.
-import type { ApiErrorBody, BuildRequest, BuildResponse, Currency, ErrorCode, LaunchProgress, PairResponse, PrepareRequest, PrepareResponse, QuoteResponse, Side, StatusResponse, TokenFilter, TokenListResponse, TokenSort, TokenView, TradeBuildResponse, TradeRequest, TradeSendRequest, TradeStatusResponse } from '../shared/api-types.js';
+import type { BurnHistoryResponse, BurnStats, ApiErrorBody, BuildRequest, BuildResponse, Currency, ErrorCode, LaunchProgress, PairResponse, PrepareRequest, PrepareResponse, QuoteResponse, Side, StatusResponse, TokenFilter, TokenListResponse, TokenSort, TokenView, TradeBuildResponse, TradeRequest, TradeSendRequest, TradeStatusResponse } from '../shared/api-types.js';
 
 export class ClassicPadError extends Error {
   constructor(public code: ErrorCode | 'offline' | 'timeout', message: string, public status = 0, public fields?: Record<string, string>) { super(message); }
@@ -27,6 +27,8 @@ export function createApi(baseUrl = '', fetcher: typeof fetch = (...a) => fetch(
     tradeSend: (b: TradeSendRequest) => call<TradeStatusResponse>('trade/send', b),
     tradeStatus: (signature: string) => call<TradeStatusResponse>(`trade/status${qs({ signature })}`),
     tokens: (o: { sort?: TokenSort; filter?: TokenFilter; search?: string; limit?: number; offset?: number } = {}) => call<TokenListResponse>(`tokens${qs(o)}`),
+    burns: () => call<BurnStats>('burns'),
+    burnHistory: (o: { limit?: number; offset?: number } = {}) => call<BurnHistoryResponse>(`burns/history${qs(o)}`),
     token: (mint: string) => call<TokenView>(`tokens/${encodeURIComponent(mint)}`),
   };
 }

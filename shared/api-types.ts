@@ -15,7 +15,7 @@ export type ErrorCode =
   | 'rate_limited' | 'launches_closed' | 'trading_closed' | 'launch_expired' | 'trade_expired' | 'already_submitted' | 'mint_taken' | 'mint_locked' | 'transaction_rejected'
   | 'wallet_modified_transaction' | 'bad_signature' | 'insufficient_funds' | 'network_rejected' | 'cost_too_high'
   | 'not_solc_pair' | 'migrating' | 'price_moved' | 'amount_too_small' | 'chain_unavailable' | 'not_configured' | 'conflict' | 'internal';
-export type BlockedReason = 'launch_disabled' | 'launch_paused' | 'trading_disabled' | 'no_database' | 'no_rpc' | 'no_api_url' | 'chain_check_failed';
+export type BlockedReason = 'launch_disabled' | 'launch_paused' | 'trading_disabled' | 'no_database' | 'no_rpc' | 'no_api_url' | 'no_burn_wallet' | 'chain_check_failed';
 export interface ApiErrorBody { error: ErrorCode; message: string; fields?: FieldErrors; reasons?: BlockedReason[] }
 
 // ---- status and pair --------------------------------------------------------------------------------------
@@ -24,6 +24,8 @@ export interface StatusResponse {
   launches: { open: boolean; reasons: BlockedReason[] };
   trading: { open: boolean; reasons: BlockedReason[] };
   pair: { symbol: 'SOLC'; mint: string; decimals: number };
+  /** Burn engine: whether it is switched on, and the wallet anyone can check on Solana. */
+  burn: { on: boolean; wallet: string | null; launchTable: string | null; creatorBps: number; burnBps: number };
 }
 export interface PairResponse {
   symbol: 'SOLC'; mint: string; decimals: number; tokenProgram: string; pool: string;
@@ -47,6 +49,8 @@ export interface BuildResponse {
   transaction: string /* base64, unsigned v0 */; mint: string; fees: FeeLine[]; total: Amount; lastValidBlockHeight: number;
   /** Optional first buy: a second transaction, signed together with the launch and sent once the coin is live. */
   devBuy: TradeBuildResponse | null;
+  /** What the launch permanently writes to Pump's fee split. */
+  split: { creatorBps: number; burnBps: number; burnWallet: string; launchTable: string };
 }
 export interface SubmitRequest { launchId: string; transaction: string /* base64, fully signed */ }
 export type LaunchState = 'prepared' | 'built' | 'submitted' | 'confirmed' | 'verified' | 'expired' | 'failed';
@@ -86,8 +90,23 @@ export interface TokenView {
   creatorWallet: string; createdAt: string; launchSignature: string; pumpUrl: string; chartUrl: string;
   pair: { symbol: 'SOLC'; mint: string }; poolAddress: string | null;
   /** null means "not known right now"; never show it as zero. */
+  /** Set only after the coin's split was read back from Solana. `burned` counts finalized burns. */
+  burn: { burnBps: number; verifiedAt: string; burned: TokenAmount } | null;
   market: MarketView & { updatedAt: string | null };
 }
 export type TokenSort = 'newest' | 'trending' | 'market_cap' | 'volume';
 export type TokenFilter = 'all' | 'live' | 'graduated';
 export interface TokenListResponse { tokens: TokenView[]; total: number; limit: number; offset: number; updatedAt: string }
+
+// ---- burns -------------------------------------------------------------------------------------------------------
+export interface BurnStats {
+  wallet: string | null; engineOn: boolean; lastRunAt: string | null; lastBurnAt: string | null;
+  /** Creator fees the burn wallet received. SOL is only ever received from coins paired with SOL. */
+  fees: { solc: TokenAmount; sol: TokenAmount };
+  bought: TokenAmount; burnedDirect: TokenAmount; burned: TokenAmount; burnCount: number; participants: number; volume24hUsd: number | null;
+  /** Not burned yet: still at Pump, or already in the burn wallet. */
+  pending: { solc: TokenAmount; sol: TokenAmount };
+  supply: TokenAmount | null; priceUsd: number | null; updatedAt: string;
+}
+export interface BurnEntry { kind: 'fee' | 'swap' | 'burn'; status: 'pending' | 'confirmed'; signature: string; explorerUrl: string; amount: TokenAmount; bought: TokenAmount | null; coin: { mint: string; ticker: string } | null; at: string }
+export interface BurnHistoryResponse { items: BurnEntry[]; total: number; limit: number; offset: number }

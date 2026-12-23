@@ -23,12 +23,14 @@ export async function startLaunch(api: ClassicPadApi, wallet: string, token: Tok
 }
 
 /** Builds the transaction(s) and proves they are the expected ones. Show `built.fees` (and `built.devBuy.quote`) to the user next. */
-export async function buildLaunch(api: ClassicPadApi, s: LaunchSession, devBuy?: DevBuyRequest): Promise<{ built: BuildResponse; tx: VersionedTransaction }> {
+export async function buildLaunch(api: ClassicPadApi, s: LaunchSession, devBuy?: DevBuyRequest, expected?: { wallet: string | null }): Promise<{ built: BuildResponse; tx: VersionedTransaction }> {
   const mint = s.mint.publicKey.toBase58();
   const built = await api.build({ launchId: s.prepared.launchId, mint, ...(devBuy ? { devBuy } : {}) });
   const tx = VersionedTransaction.deserialize(base64ToBytes(built.transaction));
-  const refused = checkLaunchTransaction(tx, { wallet: s.wallet, mint, name: s.prepared.token.name, ticker: s.prepared.token.ticker, metadataUri: s.prepared.metadataUri });
+  const refused = checkLaunchTransaction(tx, { wallet: s.wallet, mint, name: s.prepared.token.name, ticker: s.prepared.token.ticker, metadataUri: s.prepared.metadataUri, burnWallet: built.split.burnWallet }, built.split.launchTable);
   if (refused) throw new ClassicPadError('transaction_rejected', `${refused} Nothing was signed.`);
+  // The burn wallet shown on the site must be the one written into the transaction.
+  if (expected?.wallet && built.split.burnWallet !== expected.wallet) throw new ClassicPadError('transaction_rejected', 'The burn wallet does not match the one ClassicPad shows. Nothing was signed.');
   if (devBuy) {
     if (!built.devBuy) throw new ClassicPadError('transaction_rejected', 'The server did not include the first buy. Nothing was signed.');
     checkBuiltTrade(built.devBuy, { wallet: s.wallet, mint, side: 'buy', currency: devBuy.currency, amount: devBuy.amount });

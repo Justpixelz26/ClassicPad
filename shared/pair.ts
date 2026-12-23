@@ -1,6 +1,6 @@
 // The one pair ClassicPad launches and trades against. Pinned in code on purpose: neither an environment variable nor the
 // API can point the launchpad at a different token.
-export const BRAND = { name: 'ClassicPad', ticker: 'CPAD', domain: 'cpad.live', tagline: 'A new ecosystem. Built on the original.' } as const;
+export const BRAND = { name: 'ClassicPad', ticker: 'CPAD', domain: 'classicpad.io', tagline: 'Every launch supports the original.' } as const;
 
 export const SOLC_MINT = '9Dhqtqn6CbMobNBcEZVDD6MUNJjsxdx4RNrtKWAUSoLC';
 export const SOLC_DECIMALS = 6;

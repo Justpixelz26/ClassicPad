@@ -4,14 +4,16 @@
 //                 ^          |            |
 //                 +-- expired/rebuild ----+   (only after the chain proves nothing landed)
 //
-// A launch is ONE Pump `create_v2` instruction. Every change of state is a compare-and-set in the database, and
+// A launch is ONE transaction: Pump's `create_v2`, then Pump's fee split (50% creator, 50% SOLC burn), which can never be
+// changed afterwards. Either all of it happens or none of it. Every change of state is a compare-and-set in the database, and
 // "verified" is only ever written after re-reading finalized chain state.
 import { createHash, randomBytes } from 'node:crypto';
 import { PublicKey, VersionedTransaction, type TransactionInstruction } from '@solana/web3.js';
 import { base58Encode } from '../shared/encoding.js';
 import { isWallet, sanitizeToken } from '../shared/input.js';
-import { MAX_LAUNCH_COST_LAMPORTS, MAX_TRANSACTION_BYTES, SOLC, TOKEN_2022_PROGRAM_ID, ata, bondingCurveAddress, checkLaunchTransaction, decodeBondingCurve, tokenAmount, type LaunchSpec } from '../shared/pump.js';
+import { BURN_SHARE_BPS, CREATOR_SHARE_BPS, LAUNCH_TABLE, MAX_LAUNCH_COST_LAMPORTS, MAX_TRANSACTION_BYTES, PUMP_FEE_PROGRAM_ID, SOLC, TOKEN_2022_PROGRAM_ID, ata, bondingCurveAddress, checkLaunchTransaction, decodeBondingCurve, decodeSharingConfig, sharingConfigAddress, splitProblem, tokenAmount, type LaunchSpec } from '../shared/pump.js';
 import type { BuildRequest, BuildResponse, FeeLine, LaunchKind, LaunchProgress, NextAction, PrepareRequest, PrepareResponse } from '../shared/api-types.js';
+import { burnWallet, type BurnWallet } from './burnwallet.js';
 import { newCoinState, snapshot, solcPriceSol } from './chain.js';
 import { amount } from './format.js';
 import { ApiError } from './errors.js';
@@ -34,15 +36,23 @@ const EXPIRY_MARGIN_BLOCKS = 20; // extra finalized blocks before a missing tran
 const sha256 = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
 const clock = (d: Deps) => (d.now ?? Date.now)();
 
-export const specOf = (l: Launch, mint = l.mint!): LaunchSpec => ({ wallet: l.creator_wallet, mint, name: l.name, ticker: l.ticker, metadataUri: l.metadata_uri });
+/** The burn wallet and the launch table. Without both, no launch can be offered. */
+async function burnSide(d: Deps): Promise<Required<{ wallet: string; table: string }>> {
+  const w: BurnWallet | null = await burnWallet(d.db);
+  if (!w?.table) throw new ApiError(503, 'launches_closed', 'Launches are not open right now.', { reasons: ['no_burn_wallet'] });
+  return { wallet: w.address, table: w.table };
+}
+export const specOf = (l: Launch, burn: string, mint = l.mint!): LaunchSpec => ({ burnWallet: burn, wallet: l.creator_wallet, mint, name: l.name, ticker: l.ticker, metadataUri: l.metadata_uri });
 /** Built with the official SDK, then compared byte for byte with shared/pump.ts, which does not use the SDK. */
 export async function launchInstructions(s: LaunchSpec): Promise<TransactionInstruction[]> {
-  const creator = new PublicKey(s.wallet); const T22 = new PublicKey(TOKEN_2022_PROGRAM_ID);
+  const creator = new PublicKey(s.wallet); const T22 = new PublicKey(TOKEN_2022_PROGRAM_ID); const mint = new PublicKey(s.mint);
+  const half = [{ address: creator, shareBps: CREATOR_SHARE_BPS }, { address: new PublicKey(s.burnWallet), shareBps: BURN_SHARE_BPS }];
   return [await sdk().PUMP_SDK.createV2Instruction({
     mint: new PublicKey(s.mint), name: s.name, symbol: s.ticker, uri: s.metadataUri, creator, user: creator, mayhemMode: false, quoteMint: new PublicKey(SOLC.mint), quoteTokenProgram: T22,
     // Always sent. If Pump later adds SOLC to its own pair list, the program simply ignores these accounts.
     pumpQuote: { pool: { pool: new PublicKey(SOLC.pool), baseVault: new PublicKey(SOLC.baseVault), quoteVault: new PublicKey(SOLC.quoteVault) }, chain: [] },
-  })];
+  }), await sdk().PUMP_SDK.createFeeSharingConfig({ creator, mint, pool: null }),
+  await sdk().PUMP_SDK.updateFeeSharesV2({ authority: creator, mint, quoteMint: new PublicKey(SOLC.mint), quoteTokenProgram: T22, currentShareholders: [creator], newShareholders: half, bondingCurveComplete: false })];
 }
 export const pumpUrl = (mint: string) => `https://pump.fun/coin/${mint}`;
 
@@ -60,7 +70,7 @@ export async function prepare(d: Deps, body: Partial<PrepareRequest>, isAdmin: b
   const assetId = randomBytes(16).toString('base64url'); // public, reveals nothing about launchId
   const imageUrl = `${d.env.apiUrl}/api/asset/${assetId}.png`;
   const metadataUri = `${d.env.apiUrl}/api/asset/${assetId}.json`;
-  const metadata = { name: token.name, symbol: token.ticker, description: token.description, image: imageUrl, showName: true, createdOn: d.env.siteUrl ?? 'https://cpad.live', ...(token.website ? { website: token.website } : {}), ...(token.x ? { twitter: token.x } : {}), ...(token.telegram ? { telegram: token.telegram } : {}) };
+  const metadata = { name: token.name, symbol: token.ticker, description: token.description, image: imageUrl, showName: true, createdOn: d.env.siteUrl ?? 'https://classicpad.io', ...(token.website ? { website: token.website } : {}), ...(token.x ? { twitter: token.x } : {}), ...(token.telegram ? { telegram: token.telegram } : {}) };
   await d.db.assetPut(`${assetId}.png`, 'image/png', png!);
   await d.db.assetPut(`${assetId}.json`, 'application/json', new TextEncoder().encode(JSON.stringify(metadata)));
   const expiresAt = new Date(clock(d) + PREPARE_TTL_MS).toISOString();
@@ -89,10 +99,10 @@ export async function build(d: Deps, body: Partial<BuildRequest>): Promise<Build
   if (l.first_submitted_at && l.mint !== mint && l.state !== 'expired') throw new ApiError(409, 'mint_locked', 'Use the same coin address as before.');
   if (l.mint !== mint && (await d.db.launchGet('mint', mint))) throw new ApiError(409, 'mint_taken', 'That coin address is already in use.');
 
-  const spec = specOf(l, mint);
+  const burn = await burnSide(d); const spec = specOf(l, burn.wallet, mint);
   const latest = await d.rpc.getLatestBlockhash(); const { blockhash, lastValidBlockHeight } = latest;
-  const tx = compile(l.creator_wallet, blockhash, await launchInstructions(spec), { units: d.env.computeUnitLimit, microLamports: d.env.priorityMicroLamports });
-  const refused = checkLaunchTransaction(tx, spec);
+  const tx = compile(l.creator_wallet, blockhash, await launchInstructions(spec), { units: d.env.computeUnitLimit, microLamports: d.env.priorityMicroLamports, table: { address: burn.table, entries: LAUNCH_TABLE } });
+  const refused = checkLaunchTransaction(tx, spec, burn.table);
   if (refused) { console.error('[build] self-check failed:', refused); throw new ApiError(500, 'internal', 'The launch could not be built safely, so nothing was offered for signing.'); }
   const raw = tx.serialize();
   if (raw.length > MAX_TRANSACTION_BYTES) throw new ApiError(400, 'invalid_input', 'The name or links are too long for one transaction.', { fields: { name: 'Use a shorter name.' } });
@@ -135,7 +145,7 @@ export async function build(d: Deps, body: Partial<BuildRequest>): Promise<Build
     { label: 'Account deposits', amount: amount(deposits), note: 'Measured with a dry run. Pays for the coin, its bonding curve and their token accounts on Solana.' },
     { label: 'ClassicPad fee', amount: amount(0), note: 'ClassicPad charges nothing to launch and adds no trading fee.' },
   ];
-  return { transaction: b64, mint, fees, total: amount(total), lastValidBlockHeight, devBuy };
+  return { transaction: b64, mint, fees, total: amount(total), lastValidBlockHeight, devBuy, split: { creatorBps: CREATOR_SHARE_BPS, burnBps: BURN_SHARE_BPS, burnWallet: burn.wallet, launchTable: burn.table } };
 }
 
 // ---- submit ---------------------------------------------------------------------------------------------------
@@ -148,7 +158,7 @@ export async function submit(d: Deps, launchId: unknown, transaction: unknown): 
   const signature = base58Encode(tx.signatures[0] ?? new Uint8Array());
   if (l.signature && l.signature !== signature) throw new ApiError(409, 'already_submitted', 'A different transaction was already submitted for this launch.');
   // Three independent gates: byte-identical to what we built, structurally the expected launch, and truly signed.
-  const refused = checkLaunchTransaction(tx, specOf(l));
+  const burn = await burnSide(d); const refused = checkLaunchTransaction(tx, specOf(l, burn.wallet), burn.table);
   if (refused) throw new ApiError(400, 'transaction_rejected', refused);
   if (sha256(tx.message.serialize()) !== l.message_hash) throw new ApiError(400, 'wallet_modified_transaction', 'The signed transaction differs from the one ClassicPad prepared. Build it again.');
   if (!signaturesValid(tx)) throw new ApiError(400, 'bad_signature', 'The transaction is not fully signed.');
@@ -237,13 +247,18 @@ async function verifyFinalized(d: Deps, l: Launch): Promise<'retry' | { reason: 
   let tx: VersionedTransaction;
   try { tx = VersionedTransaction.deserialize(Buffer.from(r.transaction[0], 'base64')); } catch { return 'retry'; }
   if (base58Encode(tx.signatures[0]) !== l.signature) return { reason: 'The signature does not match the transaction.' };
-  const refused = checkLaunchTransaction(tx, specOf(l));
+  const burn = await burnSide(d); const refused = checkLaunchTransaction(tx, specOf(l, burn.wallet), burn.table);
   if (refused) return { reason: refused };
-  const [curve, mint] = await d.rpc.getAccounts([bondingCurveAddress(l.mint!), l.mint!], 'finalized');
+  const [curve, mint, config] = await d.rpc.getAccounts([bondingCurveAddress(l.mint!), l.mint!, sharingConfigAddress(l.mint!)], 'finalized');
   if (!curve || !mint) return 'retry'; // a lagging node, not a failed launch
   const c = decodeBondingCurve(curve.data);
   if (mint.owner !== TOKEN_2022_PROGRAM_ID || !c) return { reason: 'The coin is not a Pump.fun coin.' };
   if (c.quoteMint !== SOLC.mint) return { reason: 'The coin is not paired with SOLC.' };
+  // The split is read back from the chain. Only then does the site say this coin takes part.
+  const split = splitProblem(config?.owner === PUMP_FEE_PROGRAM_ID ? decodeSharingConfig(config.data) : null, l.mint!, burn.wallet);
+  if (split) return { reason: split };
+  if (c.creator !== sharingConfigAddress(l.mint!)) return { reason: 'The coin does not pay its creator fees through the split.' };
+  await d.db.participantAdd({ mint: l.mint!, name: l.name, ticker: l.ticker, source: 'classicpad', currency: 'SOLC', burn_bps: BURN_SHARE_BPS });
   return { blockTime: r.blockTime };
 }
 
@@ -268,7 +283,7 @@ export function progressOf(l: Launch): LaunchProgress {
     built: ['build_and_sign', l.fail_reason ?? 'Waiting for your wallet approval.'],
     submitted: ['wait', 'Sent to Solana. Waiting for it to land.'],
     confirmed: ['wait', 'Live on Solana. Waiting for final confirmation.'],
-    verified: ['done', 'Live and paired with SOLC.'],
+    verified: ['done', 'Live, paired with SOLC, and its 50% burn share is locked on Solana.'],
     expired: ['build_and_sign', `${l.fail_reason ?? 'The last attempt expired.'} You can sign again.`],
     failed: ['start_over', l.fail_reason ?? 'This launch could not be verified.'],
   };

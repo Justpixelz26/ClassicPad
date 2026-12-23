@@ -11,6 +11,13 @@ export interface Launch {
   expires_at: string; created_at: string; first_submitted_at: string | null; verified_at: string | null; launched_at: string | null; market: MarketView | null; market_at: string | null;
 }
 export type TokenRow = Launch;
+export type FeeCurrency = 'SOLC' | 'SOL';
+export interface Participant { mint: string; name: string; ticker: string; source: 'classicpad' | 'registered'; currency: FeeCurrency; burn_bps: number; verified_at: string; pending: string; checked_at: string | null }
+export interface Receipt { signature: string; mint: string; currency: FeeCurrency; amount: string; slot: number; at: string }
+export interface EngineTx { id: string; kind: 'collect' | 'swap' | 'burn'; state: 'sent' | 'confirmed' | 'failed'; signature: string; signed_tx: string | null; last_valid_block_height: number; mint: string | null; amount_in: string; amount_out: string; created_at: string }
+export interface Ready { receipts: number[]; swaps: string[]; amount: string }
+export interface BurnTotals { feesSolc: string; feesSol: string; bought: string; burned: string; burnedDirect: string; burnCount: number; participants: number; waitingSolc: string; waitingSol: string; atPumpSolc: string; atPumpSol: string; volume24hUsd: number | null; lastBurnAt: string | null }
+export interface HistoryRow { kind: 'fee' | 'swap' | 'burn'; state: 'sent' | 'confirmed'; signature: string; amount: string; currency: FeeCurrency; bought: string | null; mint: string | null; ticker: string | null; at: string }
 
 export class Db {
   constructor(private call: Call) {}
@@ -27,6 +34,20 @@ export class Db {
   tokensDue(limit: number): Promise<TokenRow[]> { return this.call('cp_tokens_due', { p_limit: limit }); }
   async tokensUpdate(rows: { mint: string; market: MarketView }[]): Promise<void> { if (rows.length) await this.call('cp_tokens_update', { p_rows: rows }); }
   tokens(o: { mint?: string | null; search?: string | null; sort: string; filter?: string; limit: number; offset: number }): Promise<{ total: number; tokens: TokenRow[] }> { return this.call('cp_tokens', { p_mint: o.mint ?? null, p_search: o.search ?? null, p_sort: o.sort, p_filter: o.filter ?? 'all', p_limit: o.limit, p_offset: o.offset }); }
+  burnWallet(): Promise<{ address: string; sealed: string; launch_table: string | null } | null> { return this.call('cp_burn_wallet', {}); }
+  burnWalletInit(address: string, sealed: string): Promise<unknown> { return this.call('cp_burn_wallet_init', { p_address: address, p_sealed: sealed }); }
+  burnTable(table: string): Promise<void> { return this.call('cp_burn_table', { p_table: table }); }
+  participantAdd(row: Pick<Participant, 'mint' | 'name' | 'ticker' | 'source' | 'currency' | 'burn_bps'>): Promise<void> { return this.call('cp_participant_add', { p_row: row }); }
+  participants(limit: number, mints: string[] | null = null): Promise<Participant[]> { return this.call('cp_participants', { p_limit: limit, p_mints: mints }); }
+  async participantsPending(rows: { mint: string; pending: string }[]): Promise<void> { if (rows.length) await this.call('cp_participants_pending', { p_rows: rows }); }
+  async receiptsAdd(rows: Receipt[]): Promise<number> { return rows.length ? this.call('cp_receipts_add', { p_rows: rows }) : 0; }
+  engineOpen(): Promise<EngineTx | null> { return this.call('cp_engine_open', {}); }
+  engineReady(kind: 'swap' | 'burn'): Promise<Ready> { return this.call('cp_engine_ready', { p_kind: kind }); }
+  engineBegin(row: { kind: EngineTx['kind']; signature: string; signed_tx: string; last_valid_block_height: number; mint?: string; amount_in: string; receipts?: number[]; swaps?: string[] }): Promise<EngineTx> { return this.call('cp_engine_begin', { p_row: { receipts: [], swaps: [], ...row } }); }
+  engineFinish(id: string, ok: boolean, amountOut: string | null, at: string | null, reason: string | null): Promise<boolean> { return this.call('cp_engine_finish', { p_id: id, p_ok: ok, p_amount_out: amountOut, p_at: at, p_reason: reason }); }
+  burnTotals(): Promise<BurnTotals> { return this.call('cp_burn_stats', {}); }
+  burnHistory(limit: number, offset: number): Promise<{ total: number; items: HistoryRow[] }> { return this.call('cp_burn_history', { p_limit: limit, p_offset: offset }); }
+  burnCoins(mints: string[]): Promise<Record<string, { burnBps: number; verifiedAt: string; burned: string }>> { return mints.length ? this.call('cp_burn_coins', { p_mints: mints }) : Promise.resolve({}); }
   audit(actor: string, action: string, detail: unknown): Promise<void> { return this.call('cp_audit', { p_actor: actor, p_action: action, p_detail: detail }); }
 }
 

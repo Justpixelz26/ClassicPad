@@ -68,6 +68,6 @@ describe('input', () => {
 describe('configuration', () => {
   it('is closed by default', () => { const e = readEnv({}); expect(e).toMatchObject({ launchEnabled: false, tradingEnabled: false, network: 'mainnet-beta' }); expect(configProblems(e)).toEqual(['no_database', 'no_rpc', 'no_api_url']); });
   it('ignores weak secrets and malformed values, and never runs localnet on Vercel', () => expect(readEnv({ ADMIN_API_TOKEN: 'short', DB_SECRET: 'x', LAUNCH_ENABLED: 'TRUE', SOLANA_NETWORK: 'localnet', VERCEL: '1', PUBLIC_API_URL: 'http://a.com', PRIORITY_FEE_MICROLAMPORTS: '1e99' })).toMatchObject({ adminToken: null, dbSecret: null, launchEnabled: false, network: 'mainnet-beta', apiUrl: null, priorityMicroLamports: 5_000_000 }));
-  it('allows the site itself plus listed origins', () => expect(readEnv({ SITE_URL: 'https://cpad.live/', ALLOWED_ORIGINS: 'https://a.vercel.app/, ' }).allowedOrigins).toEqual(['https://cpad.live', 'https://a.vercel.app']));
+  it('allows the site itself plus listed origins', () => expect(readEnv({ SITE_URL: 'https://classicpad.io/', ALLOWED_ORIGINS: 'https://a.vercel.app/, ' }).allowedOrigins).toEqual(['https://classicpad.io', 'https://a.vercel.app']));
 });
 

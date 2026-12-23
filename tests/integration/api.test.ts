@@ -7,7 +7,7 @@ import { buildLaunch, signLaunchWithDevBuy, startLaunch } from '../../client/lau
 import { buildTrade, checkBuiltTrade, signAndSendTrade } from '../../client/trade';
 import type { ConnectedWallet } from '../../client/wallet';
 import { base58Encode, bytesToBase64 } from '../../shared/encoding';
-import { SOLC, TOKEN_2022_PROGRAM_ID, ata, checkTradeTransaction } from '../../shared/pump';
+import { SOLC, sharingConfigAddress, TOKEN_2022_PROGRAM_ID, ata, checkTradeTransaction } from '../../shared/pump';
 import type { Env } from '../../server/env';
 import type { Deps } from '../../server/launch';
 import { clearUsdCache, pairView, refreshMarkets } from '../../server/market';
@@ -15,24 +15,25 @@ import { clearReadinessCache } from '../../server/readiness';
 import { RpcFailure } from '../../server/rpc';
 import { serve } from '../chain';
 import { startPg, type TestPg } from '../pg';
-import { TOKEN, fakeChain, key, pngUrl, testEnv, tokenAccount, type FakeChain } from '../fixtures';
+import { createBurnWallet, burnWallet } from '../../server/burnwallet';
+import { TOKEN, splitAccount, tableAccount, fakeChain, key, pngUrl, testEnv, tokenAccount, type FakeChain } from '../fixtures';
 
-let t: TestPg; let server: Server; let base: string; let api: ClassicPadApi; let env: Env; let chain: FakeChain; let n = 0;
+let t: TestPg; let server: Server; let base: string; let api: ClassicPadApi; let env: Env; let chain: FakeChain; let n = 0; let burn = ''; const table = key();
 const kp = Keypair.generate(); const me = kp.publicKey.toBase58();
 beforeAll(async () => { t = await startPg(); ({ server, url: base } = await serve(() => ({ env, db: t.db, rpc: chain.rpc }) as Deps, () => env)); });
-beforeEach(async () => { await t.reset(); env = testEnv(); chain = fakeChain(); chain.wallets.set(me, 10e9); clearReadinessCache(); clearUsdCache(); n++; api = createApi(base, (u, i) => fetch(u, { ...i, headers: { ...(i?.headers as object), 'x-real-ip': `10.1.0.${n}` } })); });
+beforeEach(async () => { await t.reset(); env = testEnv({ dbSecret: 'd'.repeat(40) }); chain = fakeChain(); burn = (await createBurnWallet(t.db, env)).address; await t.db.burnTable(table); await burnWallet(t.db, true); chain.m.set(table, tableAccount()); chain.wallets.set(me, 10e9); clearReadinessCache(); clearUsdCache(); n++; api = createApi(base, (u, i) => fetch(u, { ...i, headers: { ...(i?.headers as object), 'x-real-ip': `10.1.0.${n}` } })); });
 afterAll(async () => { server.close(); await t.stop(); });
 const wallet = (edit?: (tx: VersionedTransaction) => VersionedTransaction): ConnectedWallet => { const sign = async (tx: VersionedTransaction) => { const x = edit ? edit(tx) : tx; x.sign([kp]); return x; }; return { id: 'phantom', address: me, signTransaction: sign, signAllTransactions: async (l) => Promise.all(l.map(sign)), disconnect: async () => undefined }; };
 async function signed() { const s = await startLaunch(api, me, TOKEN, pngUrl()); const { tx } = await buildLaunch(api, s); tx.sign([kp, s.mint]); return { s, id: s.prepared.launchId, tx, b64: bytesToBase64(tx.serialize()), sig: base58Encode(tx.signatures[0]), mint: s.mint.publicKey.toBase58() }; }
 /** Makes the scripted chain show the launch as finalized. */
-function land(x: { tx: VersionedTransaction; mint: string }, o: object = {}) { chain.addCoin(x.mint, { creator: me, ...o }); chain.s.status = { err: null, confirmationStatus: 'finalized' }; chain.s.tx = { slot: 1, blockTime: 1_798_000_000, transaction: [Buffer.from(x.tx.serialize()).toString('base64'), 'base64'], meta: { err: null, fee: 1, preBalances: [], postBalances: [] } }; }
+function land(x: { tx: VersionedTransaction; mint: string }, o: object = {}) { const { split, ...rest } = o as { split?: null | ReturnType<typeof splitAccount> }; chain.addCoin(x.mint, { creator: split === null ? me : sharingConfigAddress(x.mint), ...rest }); if (split !== null) chain.m.set(sharingConfigAddress(x.mint), split ?? splitAccount(x.mint, [[me, 5000], [burn, 5000]])); chain.s.status = { err: null, confirmationStatus: 'finalized' }; chain.s.tx = { slot: 1, blockTime: 1_798_000_000, transaction: [Buffer.from(x.tx.serialize()).toString('base64'), 'base64'], meta: { err: null, fee: 1, preBalances: [], postBalances: [] } }; }
 const launched = async (o: object = {}) => { const x = await signed(); land(x, o); expect((await api.submit(x.id, x.b64)).state).toBe('verified'); chain.s.status = null; chain.s.sends = []; return x; };
 
 describe('launch', () => {
   it('goes from form to a listed SOLC-paired coin', async () => {
     const x = await launched(); expect(await api.progress(x.id)).toMatchObject({ state: 'verified', nextAction: 'done', pumpUrl: `https://pump.fun/coin/${x.mint}` });
     const tok = await api.token(x.mint); expect(tok).toMatchObject({ name: TOKEN.name, creatorWallet: me, pair: { symbol: 'SOLC', mint: SOLC.mint }, market: { status: 'live', bondingProgressPct: 0 } }); expect(tok.market.priceSolc).toBeGreaterThan(0);
-    const meta = await (await fetch(base + new URL(x.s.prepared.metadataUri).pathname)).json(); expect(meta).toMatchObject({ name: TOKEN.name, symbol: TOKEN.ticker, createdOn: 'https://cpad.live' }); expect((await fetch(base + new URL(meta.image).pathname)).headers.get('content-type')).toBe('image/png');
+    const meta = await (await fetch(base + new URL(x.s.prepared.metadataUri).pathname)).json(); expect(meta).toMatchObject({ name: TOKEN.name, symbol: TOKEN.ticker, createdOn: 'https://classicpad.io' }); expect((await fetch(base + new URL(meta.image).pathname)).headers.get('content-type')).toBe('image/png');
   });
   it('refuses to list a coin whose on-chain pair is not SOLC', async () => { const x = await signed(); land(x, { quote: key() }); expect(await api.submit(x.id, x.b64)).toMatchObject({ state: 'failed', nextAction: 'start_over' }); expect((await api.tokens()).total).toBe(0); });
   it('keeps a launch bound after a timeout and only resends identical bytes', async () => { const x = await signed(); chain.s.sendError = new RpcFailure('sendTransaction: TimeoutError', false); expect(await api.submit(x.id, x.b64)).toMatchObject({ state: 'submitted', signature: x.sig }); chain.s.sendError = null; await api.progress(x.id); expect(new Set(chain.s.sends).size).toBe(1); await expect(api.build({ launchId: x.id, mint: key() })).rejects.toMatchObject({ code: 'already_submitted' }); });
@@ -45,6 +46,21 @@ describe('launch', () => {
   it('closes when switched off, paused, or when SOLC stops qualifying', async () => {
     env.launchEnabled = false; await expect(signed()).rejects.toMatchObject({ code: 'launches_closed' }); expect((await api.status())).toMatchObject({ launches: { open: false, reasons: ['launch_disabled'] }, trading: { open: true } }); env.launchEnabled = true;
     await t.db.kvSet('launch_paused', true); await expect(signed()).rejects.toMatchObject({ code: 'launches_closed' }); await t.db.kvSet('launch_paused', false); chain.setSolcCurve({ isMayhemMode: true }); clearReadinessCache(); await expect(signed()).rejects.toMatchObject({ code: 'launches_closed' });
+  });
+});
+
+describe('fee split', () => {
+  it('is disclosed before signing and claimed only after it is read back from the chain', async () => {
+    const s = await startLaunch(api, me, TOKEN, pngUrl()); const { built } = await buildLaunch(api, s, undefined, { wallet: burn }); expect(built.split).toEqual({ creatorBps: 5000, burnBps: 5000, burnWallet: burn, launchTable: table }); await expect(buildLaunch(api, s, undefined, { wallet: key() })).rejects.toMatchObject({ code: 'transaction_rejected' });
+    expect(await t.db.participants(10)).toHaveLength(0); const x = await launched(); expect((await api.token(x.mint)).burn).toMatchObject({ burnBps: 5000, burned: { ui: 0, symbol: 'SOLC' } }); expect((await api.burns()).participants).toBe(1);
+  });
+  it('refuses to list a coin without a locked 50% share', async () => {
+    for (const split of [null, 'short', 'open'] as const) { const x = await signed(); land(x, { split: split === null ? null : split === 'short' ? splitAccount(x.mint, [[me, 6000], [burn, 4000]]) : splitAccount(x.mint, [[me, 5000], [burn, 5000]], { locked: false }) }); expect((await api.submit(x.id, x.b64)).state).toBe('failed'); }
+    expect((await api.burns()).participants).toBe(0);
+  });
+  it('keeps launches closed without a burn wallet or with a wrong launch table', async () => {
+    chain.m.set(table, tableAccount([key()])); clearReadinessCache(); await expect(signed()).rejects.toMatchObject({ code: 'launches_closed' }); chain.m.set(table, tableAccount(undefined, false)); clearReadinessCache(); await expect(signed()).rejects.toMatchObject({ code: 'launches_closed' });
+
   });
 });
 
@@ -99,7 +115,7 @@ describe('market data', () => {
 
 describe('http surface', () => {
   const post = (path: string, body: string, h: Record<string, string> = {}) => fetch(`${base}/api/${path}`, { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-real-ip': `10.2.0.${n}`, ...h } });
-  it('answers the separate website and no other', async () => { const pre = await fetch(`${base}/api/trade/build`, { method: 'OPTIONS', headers: { origin: 'https://cpad.live' } }); expect([pre.status, pre.headers.get('access-control-allow-origin')]).toEqual([204, 'https://cpad.live']); expect((await fetch(`${base}/api/trade/build`, { method: 'OPTIONS', headers: { origin: 'https://evil.example' } })).status).toBe(403); expect((await post('launch/recover', '{}', { origin: 'https://evil.example' })).status).toBe(403); const ok = await post('launch/recover', '{}', { origin: 'https://cpad.live' }); expect([ok.status, ok.headers.get('access-control-allow-origin')]).toEqual([400, 'https://cpad.live']); });
+  it('answers the separate website and no other', async () => { const pre = await fetch(`${base}/api/trade/build`, { method: 'OPTIONS', headers: { origin: 'https://classicpad.io' } }); expect([pre.status, pre.headers.get('access-control-allow-origin')]).toEqual([204, 'https://classicpad.io']); expect((await fetch(`${base}/api/trade/build`, { method: 'OPTIONS', headers: { origin: 'https://evil.example' } })).status).toBe(403); expect((await post('launch/recover', '{}', { origin: 'https://evil.example' })).status).toBe(403); const ok = await post('launch/recover', '{}', { origin: 'https://classicpad.io' }); expect([ok.status, ok.headers.get('access-control-allow-origin')]).toEqual([400, 'https://classicpad.io']); });
   it('refuses wrong methods, types, sizes and bodies', async () => { expect((await fetch(`${base}/api/launch/build`)).status).toBe(405); expect((await fetch(`${base}/api/impact`)).status).toBe(404); expect((await post('launch/recover', '{}', { 'content-type': 'text/plain;application/json' })).status).toBe(415); expect((await post('launch/recover', '{bad')).status).toBe(400); expect((await post('launch/recover', JSON.stringify({ a: 'x'.repeat(9000) }))).status).toBe(413); });
   it('protects admin and cron', async () => { expect((await post('admin/pause', '{}')).status).toBe(401); expect((await fetch(`${base}/api/cron/run`)).status).toBe(401); const r = await fetch(`${base}/api/cron/run`, { headers: { authorization: `Bearer ${'c'.repeat(40)}` } }); expect(await r.json()).toMatchObject({ launches: { moved: 0 }, markets: { refreshed: 0 } }); });
   it('never leaks internal errors or the RPC key', async () => { chain.rpc.getAccounts = async () => { throw new Error('https://rpc.example/?api-key=SECRET'); }; const r = await fetch(`${base}/api/pair`); expect(r.status).toBe(500); expect(await r.text()).not.toContain('SECRET'); });

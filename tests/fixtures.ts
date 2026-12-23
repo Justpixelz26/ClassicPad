@@ -15,14 +15,14 @@ export function png(w = 128, h = 128, extra: [string, Buffer][] = []): Buffer {
 export const pngUrl = (b = png()) => `data:image/png;base64,${b.toString('base64')}`;
 export const key = () => Keypair.generate().publicKey.toBase58();
 export const TOKEN = { name: 'Classic Coin', ticker: 'CLSC', description: 'A test coin' };
-export const testEnv = (o: Partial<Env> = {}): Env => ({ network: 'localnet', apiUrl: 'https://cpad.live', siteUrl: 'https://cpad.live', rpcUrl: 'http://127.0.0.1:1', supabaseUrl: 'http://db', supabaseKey: 'k', dbSecret: 's', launchEnabled: true, tradingEnabled: true, priorityMicroLamports: 0, computeUnitLimit: 400_000, adminToken: 'a'.repeat(40), cronSecret: 'c'.repeat(40), allowedOrigins: ['https://cpad.live'], ...o });
+export const testEnv = (o: Partial<Env> = {}): Env => ({ network: 'localnet', apiUrl: 'https://classicpad.io', siteUrl: 'https://classicpad.io', rpcUrl: 'http://127.0.0.1:1', supabaseUrl: 'http://db', supabaseKey: 'k', dbSecret: 's', launchEnabled: true, tradingEnabled: true, priorityMicroLamports: 0, computeUnitLimit: 400_000, burn: { enabled: true, minSolc: 1_000_000n, minLamports: 1_000_000n, reserveLamports: 5_000_000n, maxImpactBps: 200, slippageBps: 150, intervalMs: 0, runMs: 30_000 }, adminToken: 'a'.repeat(40), cronSecret: 'c'.repeat(40), allowedOrigins: ['https://classicpad.io'], ...o });
 
 // ---- encoding real account layouts -----------------------------------------------------------------------------
 const camel = (s: string) => s.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
 function blank(idl: any, t: any): any {
   if (t === 'bool') return false; if (t === 'pubkey') return PublicKey.default; if (t === 'string') return ''; if (['u8', 'u16', 'u32'].includes(t)) return 0; if (typeof t === 'string') return new BN(0);
   if (t.array) return Array.from({ length: t.array[1] }, () => blank(idl, t.array[0])); if (t.vec) return []; if (t.option) return null;
-  const d = idl.types.find((x: any) => camel(x.name).toLowerCase() === camel(t.defined.name).toLowerCase()); return Object.fromEntries(d.type.fields.map((f: any) => [camel(f.name), blank(idl, f.type)]));
+  const d = idl.types.find((x: any) => camel(x.name).toLowerCase() === camel(t.defined.name).toLowerCase()); if (d.type.kind === 'enum') return { [camel(d.type.variants[0].name).replace(/^./, (c: string) => c.toLowerCase())]: {} }; return Object.fromEntries(d.type.fields.map((f: any) => [camel(f.name), blank(idl, f.type)]));
 }
 function encode(which: 'pump' | 'amm', name: string, over: Record<string, unknown>): Uint8Array {
   const program: any = which === 'pump' ? sdk().getPumpProgram(null as never) : amm().getPumpAmmProgram(null as never);
@@ -57,7 +57,7 @@ export function fakeChain() {
   m.set(P.SOLC.pool, acct(poolFor(P.SOLC.mint, P.WSOL_MINT), P.PUMP_AMM_PROGRAM_ID)); m.set(P.SOLC.baseVault, tokenAccount(60_000_000_000_000n)); m.set(P.SOLC.quoteVault, tokenAccount(600_000_000_000n));
   const s = { height: 100, status: null as SigStatus | null, sends: [] as string[], sendError: null as Error | null, sigs: [] as any[], cost: 20_000_000, sim: null as Partial<SimResult> | null, tx: null as any };
   const rpc: Rpc = {
-    getTransaction: async () => s.tx, getGenesisHash: async () => 'local', getBlockHeight: async () => s.height, getSignatureStatus: async () => s.status, getSignatures: async () => s.sigs,
+    getTransaction: async () => s.tx, getGenesisHash: async () => 'local', getSlot: async () => 1, getBlockHeight: async () => s.height, getSignatureStatus: async () => s.status, getSignatures: async () => s.sigs,
     getAccounts: async (a) => a.map((x) => (wallets.has(x) ? { ...acct(new Uint8Array(), P.SYSTEM_PROGRAM_ID), lamports: wallets.get(x)! } : m.get(x) ?? null)), getLatestBlockhash: async () => ({ blockhash: key(), lastValidBlockHeight: s.height + 150 }),
     simulate: async (_t, w) => ({ err: null, logs: [], unitsConsumed: 1, lamports: w.map((x) => (wallets.get(x) ?? 0) - s.cost), ...s.sim }), send: async (x) => { s.sends.push(x); if (s.sendError) throw s.sendError; return 'sig'; },
   };
@@ -73,4 +73,7 @@ export function fakeChain() {
     },
   };
 }
+/** A coin's fee split as Pump stores it. */
+export const splitAccount = (mint: string, shares: [string, number][], o: { locked?: boolean } = {}): Account => acct(encode('pump', 'SharingConfig', { bump: 1, version: 2, status: { active: {} }, mint: pk(mint), admin: pk(shares[0][0]), adminRevoked: o.locked ?? true, shareholders: shares.map(([a, b]) => ({ address: pk(a), shareBps: b })) }), P.PUMP_FEE_PROGRAM_ID);
+export const tableAccount = (entries: readonly string[] = P.LAUNCH_TABLE, frozen = true): Account => { const b = new Uint8Array(56 + entries.length * 32); b[0] = 1; b[21] = frozen ? 0 : 1; entries.forEach((e, i) => b.set(pk(e).toBytes(), 56 + i * 32)); return acct(b, 'AddressLookupTab1e1111111111111111111111111'); };
 export type FakeChain = ReturnType<typeof fakeChain>;
