@@ -176,7 +176,7 @@ export function createHandler(makeDeps: MakeDeps = liveDeps, getEnv: () => Env =
       const admin = tokenMatches(req, env.adminToken);
       if (route.auth === 'admin' && !admin) throw new ApiError(401, 'unauthorized', 'Not allowed.');
       if (route.auth === 'cron' && !tokenMatches(req, env.cronSecret) && !(hasDb && (await ticketValid(req, deps.db, path)))) throw new ApiError(401, 'unauthorized', 'Not allowed.');
-      if (route.needs && !hasDb) throw new ApiError(503, 'not_configured', 'The database is not configured yet.');
+      if (route.needs && !hasDb) throw new ApiError(503, 'not_configured', 'This part of ClassicPad is not open yet.');
       if (route.needs === 'chain' && !env.rpcUrl) throw new ApiError(503, 'not_configured', 'The Solana connection is not configured yet.');
       let body: any;
       if (route.method === 'POST') {
