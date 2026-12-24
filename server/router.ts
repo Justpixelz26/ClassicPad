@@ -4,7 +4,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { isPubkey } from '../shared/input.js';
 import type { BurnStats, TokenFilter, TokenSort } from '../shared/api-types.js';
 import { registerCoin, runBurn, setupOnChain } from './burn.js';
-import { createBurnWallet } from './burnwallet.js';
+import { burnWallet, createBurnWallet } from './burnwallet.js';
 import { Db, supabaseCall } from './db.js';
 import { readEnv, type Env } from './env.js';
 import { ApiError } from './errors.js';
@@ -34,6 +34,9 @@ const tokenMatches = (req: VercelRequest, want: string | null): boolean => {
   const h = (s: string) => createHash('sha256').update(s).digest();
   return timingSafeEqual(h(got), h(want));
 };
+/** The live server makes its burn wallet itself the first time it runs, so nobody ever handles the key. The database keeps only the first one. */
+let walletChecked = false;
+export async function firstWallet(db: Db, env: Env, live = process.env.VERCEL_ENV === 'production') { if (walletChecked || !live || !env.supabaseUrl || !env.supabaseKey || !env.dbSecret) return; try { if (!(await burnWallet(db, true))) { const w = await createBurnWallet(db, env); await db.audit('server', 'burn:wallet', { address: w.address }); } walletChecked = true; } catch (e) { console.error('[burn wallet]', e instanceof Error ? e.message : e); } }
 /** The database's own schedule proves itself with a one-time ticket (see migration 0003). */
 const ticketValid = async (req: VercelRequest, db: Db, path: string) => { const t = String(req.headers['x-cron-ticket'] ?? ''); return /^[0-9a-f]{64}$/.test(t) && db.ticketUse(t, path.replace(/^cron\//, '')).catch(() => false); };
 async function requireOpen(c: Ctx, what: 'launches' | 'trading') {
@@ -43,7 +46,7 @@ async function requireOpen(c: Ctx, what: 'launches' | 'trading') {
 const clamp = (v: string | undefined, d: number, min: number, max: number) => { const n = Number.parseInt(v ?? '', 10); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : d; };
 
 export const ROUTES: Route[] = [
-  { method: 'GET', path: /^status$/, bucket: B.read, async run(c) { return { body: statusBody(c.env, await readiness(c.env, c.env.dbSecret ? c.deps.db : null, c.env.rpcUrl ? c.deps.rpc : null)), cache: 'public, s-maxage=10' }; } },
+  { method: 'GET', path: /^status$/, bucket: B.read, async run(c) { await firstWallet(c.deps.db, c.env); return { body: statusBody(c.env, await readiness(c.env, c.env.dbSecret ? c.deps.db : null, c.env.rpcUrl ? c.deps.rpc : null)), cache: 'public, s-maxage=10' }; } },
   { method: 'GET', path: /^pair$/, bucket: B.read, needs: 'chain', async run(c) { return { body: await pairView(c.deps), cache: 'public, s-maxage=10, stale-while-revalidate=30' }; } },
   // ---- launch
   { method: 'POST', path: /^launch\/prepare$/, bucket: B.launch, maxBody: 1_500_000, needs: 'chain', async run(c) { await requireOpen(c, 'launches'); return { body: await prepare(c.deps, c.body, c.admin) }; } },

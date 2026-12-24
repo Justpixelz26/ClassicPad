@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Keypair, PublicKey, VersionedTransaction } from '@solana/web3.js';
 import { runBurn, registerCoin } from '../../server/burn';
 import { burnSigner, burnWallet, createBurnWallet, seal, unseal } from '../../server/burnwallet';
+import { firstWallet } from '../../server/router';
 import type { Env } from '../../server/env';
 import type { Deps } from '../../server/launch';
 import type { ChainTx } from '../../server/rpc';
@@ -67,6 +68,14 @@ describe('the wallet', () => {
     expect((await createBurnWallet(t.db, env)).address).toBe(wallet); expect((await burnSigner(t.db, env))!.publicKey.toBase58()).toBe(wallet); const row = (await t.db.burnWallet())!; const kp = (await burnSigner(t.db, env))!;
     expect(row.sealed).not.toContain(Buffer.from(kp.secretKey).toString('base64').slice(0, 20)); expect(() => unseal({ ...env, dbSecret: 'e'.repeat(40) }, row.sealed)).toThrow(); expect(Buffer.from(unseal(env, seal(env, kp.secretKey)))).toEqual(Buffer.from(kp.secretKey));
     await expect(t.admin.query("update classicpad.burn_wallet set address = 'x'")).rejects.toThrow(/immutable/); await expect(t.admin.query('delete from classicpad.burn_wallet')).rejects.toThrow(/cannot be removed/);
+  });
+});
+
+describe('the first run of the live server', () => {
+  it('makes one wallet even when several requests arrive together, and none on a preview', async () => {
+    await t.reset(); await firstWallet(t.db, env, false); expect(await t.db.burnWallet()).toBeNull();
+    const full = { ...env, supabaseUrl: 'x', supabaseKey: 'x' }; await Promise.all([1, 2, 3, 4].map(() => firstWallet(t.db, full, true))); const row = await t.db.burnWallet(); expect((await burnSigner(t.db, env))!.publicKey.toBase58()).toBe(row!.address);
+    await firstWallet(t.db, full, true); expect((await t.db.burnWallet())!.address).toBe(row!.address); expect((await t.admin.query('select 1 from classicpad.burn_wallet')).rowCount).toBe(1);
   });
 });
 
